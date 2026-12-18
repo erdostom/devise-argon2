@@ -56,6 +56,35 @@ describe Devise::Models::Argon2 do
       end
     end
 
+    shared_examples 'a rehash that preserves a concurrent password change' do
+      it 'does not overwrite a newer password from a stale sign-in' do
+        stale_user = user.class.find(user.id)
+        previous_hash = stale_user.encrypted_password
+        previous_salt = stale_user.password_salt if stale_user.respond_to?(:password_salt)
+
+        user.update!(password: 'new password')
+        new_hash = user.encrypted_password
+
+        expect(stale_user.valid_password?(CORRECT_PASSWORD)).to be true
+        expect(user.reload.encrypted_password).to eq(new_hash)
+        expect(stale_user.encrypted_password).to eq(previous_hash)
+        expect(stale_user.encrypted_password_changed?).to be false
+        if stale_user.respond_to?(:password_salt)
+          expect(stale_user.password_salt).to eq(previous_salt)
+          expect(stale_user.password_salt_changed?).to be false
+        end
+
+        # A subsequent save of an unrelated attribute must not restore the old hash.
+        stale_user.update!(email: 'updated@example.com')
+
+        user.reload
+        expect(user.encrypted_password).to eq(new_hash)
+        expect(user.valid_password?('new password')).to be true
+        expect(user.valid_password?(CORRECT_PASSWORD)).to be false
+        expect(user.password_salt).to be_nil if user.respond_to?(:password_salt)
+      end
+    end
+
     shared_examples 'a persisted hash migration' do
       before do
         user.email = 'test@example.com'
@@ -64,9 +93,13 @@ describe Devise::Models::Argon2 do
       end
 
       it 'persists the migrated hash and does not rehash on the next login' do
+        user.email = 'pending@example.com'
         expect(user.valid_password?(CORRECT_PASSWORD)).to be true
         migrated_hash = user.encrypted_password
 
+        expect(user.encrypted_password_changed?).to be false
+        expect(user.password_salt_changed?).to be false if user.respond_to?(:password_salt)
+        expect(user.email_changed?).to be true
         expect(user.reload.encrypted_password).to eq(migrated_hash)
         expect(Argon2::Password.verify_password(CORRECT_PASSWORD, migrated_hash, 'argon2 secret')).to be true
         expect(user.password_salt).to be_nil if user.respond_to?(:password_salt)
@@ -81,6 +114,8 @@ describe Devise::Models::Argon2 do
         Devise.send_password_change_notification = true
         expect { user.valid_password?(CORRECT_PASSWORD) }.not_to change { ActionMailer::Base.deliveries.count }
       end
+
+      it_behaves_like 'a rehash that preserves a concurrent password change'
     end
 
     context 'no pepper' do
@@ -211,20 +246,29 @@ describe Devise::Models::Argon2 do
           .not_to change{ work_factors(user.encrypted_password) }
       end
 
-      it 'updates work factors for a persisted user' do
-        user.save!
+      context 'for a persisted user' do
+        before do
+          user.save!
 
-        Devise.argon2_options.merge!({
-          m_cost: 4,
-          t_cost: 3,
-          p_cost: 2
-        })
+          Devise.argon2_options.merge!({
+            m_cost: 4,
+            t_cost: 3,
+            p_cost: 2
+          })
+        end
 
-        expect{ user.valid_password?(CORRECT_PASSWORD) }.to(
-          change{ work_factors(user.encrypted_password) }
-            .from({ m_cost: 1 << DEFAULT_M_COST, t_cost: DEFAULT_T_COST, p_cost: DEFAULT_P_COST})
-            .to({ m_cost: 1 << 4, t_cost: 3, p_cost: 2 })
-        )
+        it 'updates and persists the work factors' do
+          expect{ user.valid_password?(CORRECT_PASSWORD) }.to(
+            change{ work_factors(user.encrypted_password) }
+              .from({ m_cost: 1 << DEFAULT_M_COST, t_cost: DEFAULT_T_COST, p_cost: DEFAULT_P_COST})
+              .to({ m_cost: 1 << 4, t_cost: 3, p_cost: 2 })
+          )
+          expect(user.encrypted_password_changed?).to be false
+          updated_hash = user.encrypted_password
+          expect(user.reload.encrypted_password).to eq(updated_hash)
+        end
+
+        it_behaves_like 'a rehash that preserves a concurrent password change'
       end
 
       if Argon2::VERSION >= '2.3.0'

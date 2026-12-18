@@ -5,22 +5,24 @@ module Devise
     module Argon2
       def valid_password?(password)
         is_valid = hash_needs_update = false
-        
-        if ::Argon2::Password.valid_hash?(encrypted_password)
-          if migrate_hash_from_devise_argon2_v1?
+        previous_hash = encrypted_password
+        previous_salt = password_salt if migrate_hash_from_devise_argon2_v1?
+
+        if ::Argon2::Password.valid_hash?(previous_hash)
+          if previous_salt
             is_valid = ::Argon2::Password.verify_password(
-              "#{password}#{password_salt}#{self.class.pepper}",
-              encrypted_password
+              "#{password}#{previous_salt}#{self.class.pepper}",
+              previous_hash
             )
             hash_needs_update = true
           else
             argon2_secret = (self.class.argon2_options[:secret] || self.class.pepper)
             is_valid = ::Argon2::Password.verify_password(
               password,
-              encrypted_password,
+              previous_hash,
               argon2_secret
             )
-            hash_needs_update = outdated_work_factors?
+            hash_needs_update = outdated_work_factors?(previous_hash)
           end
         else
           # Devise models are included in a fixed order, see
@@ -33,7 +35,7 @@ module Devise
           hash_needs_update = true
         end
 
-        update_hash(password) if is_valid && hash_needs_update
+        update_hash(password, previous_hash, previous_salt) if is_valid && hash_needs_update
 
         is_valid
       end
@@ -54,27 +56,76 @@ module Devise
 
       private
 
-      def update_hash(password)
+      def update_hash(password, previous_hash, previous_salt)
         attributes = { encrypted_password: password_digest(password) }
-        attributes[:password_salt] = nil if migrate_hash_from_devise_argon2_v1?
+        conditions = { encrypted_password: previous_hash }
+        if previous_salt
+          conditions[:password_salt] = previous_salt
+          attributes[:password_salt] = nil
+        end
 
         if self.persisted?
-          update_without_callbacks(attributes)
+          update_without_callbacks(attributes, conditions)
         else
           self.assign_attributes(attributes)
         end
       end
 
-      def update_without_callbacks(attributes)
+      # Only replace the hash that was verified, since a password change may
+      # have been persisted by another request while authenticating.
+      def update_without_callbacks(attributes, conditions)
         if defined?(Mongoid) && Mongoid.models.include?(self.class)
-          self.set(attributes)
+          update_mongoid_hash(attributes, conditions)
         else
-          self.update_columns(attributes)
+          update_active_record_hash(attributes, conditions)
         end
       end
 
-      def outdated_work_factors?
-        hash_format = ::Argon2::HashFormat.new(encrypted_password)
+      def update_mongoid_hash(attributes, conditions)
+        raise Mongoid::Errors::ReadonlyDocument.new(self.class) if readonly? && !Mongoid.legacy_readonly
+
+        result = self.class.with(persistence_context) do |model|
+          model.unscoped.where(atomic_selector).where(conditions).update(attributes)
+        end
+        return unless result.matched_count == 1
+
+        attributes.each do |name, value|
+          write_attribute(name, value)
+          remove_change(database_field_name(name))
+        end
+      end
+
+      def update_active_record_hash(attributes, conditions)
+        _raise_readonly_record_error if readonly?
+        attributes = attributes.transform_keys do |key|
+          name = self.class.attribute_aliases[key.to_s] || key.to_s
+          verify_readonly_attribute(name)
+          name
+        end
+
+        # Use the same direct UPDATE as update_columns so a scope with ORDER
+        # or LIMIT cannot move the hash condition into a stale subquery.
+        if respond_to?(:_query_constraints_hash, true)
+          constraints = _query_constraints_hash.merge(conditions)
+          values = attributes.each_with_object({}) do |(name, value), result|
+            result[name] = ActiveRecord::Relation::QueryAttribute.new(name, value, self.class.type_for_attribute(name))
+          end
+          affected_rows = self.class._update_record(values, constraints)
+        elsif self.class.respond_to?(:_update_record) && respond_to?(:id_in_database)
+          constraints = { self.class.primary_key => id_in_database }.merge(conditions)
+          affected_rows = self.class._update_record(attributes, constraints)
+        else
+          affected_rows = self.class.unscoped.where(self.class.primary_key => id).where(conditions).update_all(attributes)
+        end
+
+        return unless affected_rows == 1
+
+        attributes.each { |name, value| write_attribute(name, value) }
+        clear_attribute_changes(attributes.keys)
+      end
+
+      def outdated_work_factors?(hash)
+        hash_format = ::Argon2::HashFormat.new(hash)
         current_work_factors = {
           t_cost: hash_format.t_cost,
           m_cost: hash_format.m_cost,
