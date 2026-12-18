@@ -47,6 +47,10 @@ continue to work; if the password of a user is hashed with BCrypt, the Argon2id 
 the existing hash as soon as a user signs in (more specifically: as soon as `valid_password?`
 is called with a valid password).
 
+Automatic rehashes suppress Active Record and MongoDB driver debug logging for the
+database update. If you enable database-side query logging or use custom query
+monitoring, make sure it redacts `encrypted_password` and `password_salt` values.
+
 ## Configuration
 
 ### Argon2 options

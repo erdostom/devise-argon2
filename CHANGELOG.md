@@ -15,6 +15,7 @@
 
 ### Fixed
 - Prevent stale sign-in password rehashes from overwriting concurrent password changes on Active Record and Mongoid. (#26)
+- Suppress database debug logging during automatic password rehashes to avoid exposing password hashes and legacy salts.
 - Add missing password recovery fields to the Mongoid test models.
 - Isolate Devise settings between examples and remove a duplicate test constant definition.
 

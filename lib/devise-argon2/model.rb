@@ -3,6 +3,35 @@ require 'argon2'
 module Devise
   module Models
     module Argon2
+      # Suppress the built-in query loggers for this execution context only.
+      # Other subscribers still receive their normal instrumentation events.
+      module RehashLogging
+        def self.suppressed?
+          Thread.current[:devise_argon2_rehash_logging_suppressed]
+        end
+
+        module ActiveRecordSubscriber
+          def sql(event)
+            super unless RehashLogging.suppressed?
+          end
+        end
+
+        module MongoSubscriber
+          def started(event)
+            super unless RehashLogging.suppressed?
+          end
+
+          def succeeded(event)
+            super unless RehashLogging.suppressed?
+          end
+
+          def failed(event)
+            super unless RehashLogging.suppressed?
+          end
+        end
+      end
+      private_constant :RehashLogging
+
       def valid_password?(password)
         is_valid = hash_needs_update = false
         previous_hash = encrypted_password
@@ -75,10 +104,23 @@ module Devise
       # have been persisted by another request while authenticating.
       def update_without_callbacks(attributes, conditions)
         if defined?(Mongoid) && Mongoid.models.include?(self.class)
-          update_mongoid_hash(attributes, conditions)
+          without_rehash_logging(Mongo::Monitoring::CommandLogSubscriber, RehashLogging::MongoSubscriber) do
+            update_mongoid_hash(attributes, conditions)
+          end
         else
-          update_active_record_hash(attributes, conditions)
+          without_rehash_logging(ActiveRecord::LogSubscriber, RehashLogging::ActiveRecordSubscriber) do
+            update_active_record_hash(attributes, conditions)
+          end
         end
+      end
+
+      def without_rehash_logging(subscriber, suppression)
+        previous = Thread.current[:devise_argon2_rehash_logging_suppressed]
+        subscriber.prepend(suppression) unless subscriber < suppression
+        Thread.current[:devise_argon2_rehash_logging_suppressed] = true
+        yield
+      ensure
+        Thread.current[:devise_argon2_rehash_logging_suppressed] = previous
       end
 
       def update_mongoid_hash(attributes, conditions)
