@@ -1,6 +1,7 @@
 # encoding: utf-8
 require 'spec_helper'
 require 'bcrypt'
+require 'stringio'
 
 describe Devise::Models::Argon2 do
   CORRECT_PASSWORD = 'Tr0ub4dor&3'
@@ -45,6 +46,20 @@ describe Devise::Models::Argon2 do
     }
   end
 
+  def capture_database_debug_log(user, logger)
+    if ORM == 'mongoid'
+      subscribers = user.mongo_client.monitoring.subscribers.fetch(Mongo::Monitoring::COMMAND)
+      subscribers = subscribers.grep(Mongo::Monitoring::CommandLogSubscriber)
+      expect(subscribers).not_to be_empty
+      subscribers.each do |subscriber|
+        allow(subscriber).to receive(:logger).and_return(logger)
+        allow(subscriber).to receive(:truncating?).and_return(false)
+      end
+    else
+      allow(ActiveRecord::Base).to receive(:logger).and_return(logger)
+    end
+  end
+
   describe 'valid_password?' do
     shared_examples 'a password is validated if and only if it is correct' do
       it 'validates the correct password' do
@@ -56,6 +71,55 @@ describe Devise::Models::Argon2 do
       end
     end
 
+    shared_examples 'a rehash that preserves a concurrent password change' do
+      it 'does not overwrite a newer password from a stale sign-in' do
+        stale_user = user.class.find(user.id)
+        previous_hash = stale_user.encrypted_password
+        previous_salt = stale_user.password_salt if stale_user.respond_to?(:password_salt)
+
+        user.update!(password: 'new password')
+        new_hash = user.encrypted_password
+
+        expect(stale_user.valid_password?(CORRECT_PASSWORD)).to be true
+        expect(user.reload.encrypted_password).to eq(new_hash)
+        expect(stale_user.encrypted_password).to eq(previous_hash)
+        expect(stale_user.encrypted_password_changed?).to be false
+        if stale_user.respond_to?(:password_salt)
+          expect(stale_user.password_salt).to eq(previous_salt)
+          expect(stale_user.password_salt_changed?).to be false
+        end
+
+        # A subsequent save of an unrelated attribute must not restore the old hash.
+        stale_user.update!(email: 'updated@example.com')
+
+        user.reload
+        expect(user.encrypted_password).to eq(new_hash)
+        expect(user.valid_password?('new password')).to be true
+        expect(user.valid_password?(CORRECT_PASSWORD)).to be false
+        expect(user.password_salt).to be_nil if user.respond_to?(:password_salt)
+      end
+    end
+
+    shared_examples 'a rehash without database debug logging' do
+      it 'suppresses debug logging during the rehash and restores it afterwards' do
+        output = StringIO.new
+        logger = Logger.new(output)
+        logger.level = Logger::DEBUG
+        logger.freeze
+        capture_database_debug_log(user, logger)
+
+        previous_hash = user.encrypted_password
+        expect(user.valid_password?(CORRECT_PASSWORD)).to be true
+        rehashed_password = user.encrypted_password
+
+        expect(rehashed_password).not_to eq(previous_hash)
+        expect(output.string).to be_empty
+        expect(logger.debug?).to be true
+        expect(user.reload.encrypted_password).to eq(rehashed_password)
+        expect(output.string).not_to be_empty
+      end
+    end
+
     shared_examples 'a persisted hash migration' do
       before do
         user.email = 'test@example.com'
@@ -64,9 +128,13 @@ describe Devise::Models::Argon2 do
       end
 
       it 'persists the migrated hash and does not rehash on the next login' do
+        user.email = 'pending@example.com'
         expect(user.valid_password?(CORRECT_PASSWORD)).to be true
         migrated_hash = user.encrypted_password
 
+        expect(user.encrypted_password_changed?).to be false
+        expect(user.password_salt_changed?).to be false if user.respond_to?(:password_salt)
+        expect(user.email_changed?).to be true
         expect(user.reload.encrypted_password).to eq(migrated_hash)
         expect(Argon2::Password.verify_password(CORRECT_PASSWORD, migrated_hash, 'argon2 secret')).to be true
         expect(user.password_salt).to be_nil if user.respond_to?(:password_salt)
@@ -81,6 +149,9 @@ describe Devise::Models::Argon2 do
         Devise.send_password_change_notification = true
         expect { user.valid_password?(CORRECT_PASSWORD) }.not_to change { ActionMailer::Base.deliveries.count }
       end
+
+      it_behaves_like 'a rehash that preserves a concurrent password change'
+      it_behaves_like 'a rehash without database debug logging'
     end
 
     context 'no pepper' do
@@ -211,20 +282,30 @@ describe Devise::Models::Argon2 do
           .not_to change{ work_factors(user.encrypted_password) }
       end
 
-      it 'updates work factors for a persisted user' do
-        user.save!
+      context 'for a persisted user' do
+        before do
+          user.save!
 
-        Devise.argon2_options.merge!({
-          m_cost: 4,
-          t_cost: 3,
-          p_cost: 2
-        })
+          Devise.argon2_options.merge!({
+            m_cost: 4,
+            t_cost: 3,
+            p_cost: 2
+          })
+        end
 
-        expect{ user.valid_password?(CORRECT_PASSWORD) }.to(
-          change{ work_factors(user.encrypted_password) }
-            .from({ m_cost: 1 << DEFAULT_M_COST, t_cost: DEFAULT_T_COST, p_cost: DEFAULT_P_COST})
-            .to({ m_cost: 1 << 4, t_cost: 3, p_cost: 2 })
-        )
+        it 'updates and persists the work factors' do
+          expect{ user.valid_password?(CORRECT_PASSWORD) }.to(
+            change{ work_factors(user.encrypted_password) }
+              .from({ m_cost: 1 << DEFAULT_M_COST, t_cost: DEFAULT_T_COST, p_cost: DEFAULT_P_COST})
+              .to({ m_cost: 1 << 4, t_cost: 3, p_cost: 2 })
+          )
+          expect(user.encrypted_password_changed?).to be false
+          updated_hash = user.encrypted_password
+          expect(user.reload.encrypted_password).to eq(updated_hash)
+        end
+
+        it_behaves_like 'a rehash that preserves a concurrent password change'
+        it_behaves_like 'a rehash without database debug logging'
       end
 
       if Argon2::VERSION >= '2.3.0'
@@ -280,6 +361,32 @@ describe Devise::Models::Argon2 do
     it 'ignores migrate_from_devise_argon2_v1 if password_salt is not present' do
       Devise.argon2_options.merge!({ migrate_from_devise_argon2_v1: true })
       expect{ user.valid_password?(CORRECT_PASSWORD) }.not_to(change(user, :encrypted_password))
+    end
+
+    it 'scopes debug logging suppression to the current execution and restores it after errors' do
+      user.save!
+      Devise.argon2_options[:t_cost] += 1
+      output = StringIO.new
+      logger = Logger.new(output)
+      logger.level = Logger::DEBUG
+      capture_database_debug_log(user, logger)
+
+      update_method = ORM == 'mongoid' ? :update_mongoid_hash : :update_active_record_hash
+      allow(user).to receive(update_method) do
+        User.where(id: user.id).count
+        expect(output.string).to be_empty
+
+        Thread.new { User.where(id: user.id).count }.value
+        expect(output.string).not_to be_empty
+        output.truncate(0)
+        output.rewind
+
+        raise 'simulated error'
+      end
+
+      expect { user.valid_password?(CORRECT_PASSWORD) }.to raise_error('simulated error')
+      user.reload
+      expect(output.string).not_to be_empty
     end
   end
 
