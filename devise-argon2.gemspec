@@ -13,7 +13,8 @@ Gem::Specification.new do |gem|
   gem.license = 'MIT'
   gem.homepage = "https://github.com/erdostom/devise-argon2"
 
-  gem.files = `git ls-files`.split($/)
+  # bin/ci is a development helper, not a gem executable.
+  gem.files = `git ls-files`.split($/).reject { |f| f == "bin/ci" }
   gem.executables = gem.files.grep(%r{^bin/}).map { |f| File.basename(f) }
   gem.test_files = gem.files.grep(%r{^(test|spec|features)/})
   gem.require_paths = ["lib"]

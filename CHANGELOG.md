@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Add `bin/ci` to run the test suite locally the way CI does.
+
 ### Changed
 - Refresh the compatibility docs and CI patch floors for the current releases: Ruby 4.0.10, Rails 8.1.4.1, Devise 5.0.4, Argon2 2.3.3, and Mongoid 9.1.3.
 

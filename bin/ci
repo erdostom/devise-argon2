@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+#
+# Run the test suite locally the same way CI runs it.
+#
+# Usage:
+#   bin/ci                               # Active Record suite (or $ORM)
+#   bin/ci mongoid                       # Mongoid suite (needs MongoDB)
+#   bin/ci all                           # both suites
+#   bin/ci active_record -- --fail-fast  # pass options through to RSpec
+#
+# Dependency versions are read from the environment, as in CI:
+# RAILS_VERSION, DEVISE_VERSION, ARGON2_VERSION, MONGOID_VERSION.
+
+set -euo pipefail
+
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$project_root"
+
+export RAILS_ENV="${RAILS_ENV:-test}"
+
+usage() {
+  sed -n '3,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+fail_usage() {
+  echo "Error: $1" >&2
+  echo >&2
+  usage >&2
+  exit 2
+}
+
+orms=()
+rspec_args=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --)
+      shift
+      rspec_args=("$@")
+      break
+      ;;
+    active_record|mongoid)
+      orms+=("$1")
+      shift
+      ;;
+    all)
+      orms+=(active_record mongoid)
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      fail_usage "unknown argument: $1"
+      ;;
+  esac
+done
+
+if [ ${#orms[@]} -eq 0 ]; then
+  orm="${ORM:-active_record}"
+  if [ "$orm" != "active_record" ] && [ "$orm" != "mongoid" ]; then
+    fail_usage "unsupported ORM: $orm (expected active_record or mongoid)"
+  fi
+  orms=("$orm")
+fi
+
+if ! bundle check >/dev/null 2>&1; then
+  echo "Dependencies are missing or out of date for the current environment." >&2
+  echo "Run 'bundle install' first, then retry." >&2
+  exit 1
+fi
+
+prepare_active_record() {
+  echo "==> Preparing the Active Record test database"
+  ( cd spec/rails_app && bundle exec rails db:prepare )
+}
+
+require_mongod() {
+  if ruby -rsocket -e 'Socket.tcp("127.0.0.1", 27017, connect_timeout: 1).close' >/dev/null 2>&1; then
+    return 0
+  fi
+
+  echo "MongoDB is not reachable on localhost:27017." >&2
+  echo "Start MongoDB (CI uses 8.0), then run this command again." >&2
+  exit 1
+}
+
+run_suite() {
+  local orm="$1"
+
+  echo "==> Running the $orm suite"
+  if [ "$orm" = "mongoid" ]; then
+    require_mongod
+  else
+    prepare_active_record
+  fi
+
+  ORM="$orm" bundle exec rspec --order random ${rspec_args[@]+"${rspec_args[@]}"}
+}
+
+for orm in "${orms[@]}"; do
+  run_suite "$orm"
+done
+
+echo "==> All requested suites passed"

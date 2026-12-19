@@ -156,16 +156,29 @@ Use Ruby 3.2 or newer for the default Rails 8.1 bundle:
 
 ```sh
 bundle install
+bin/ci
+```
+
+`bin/ci` prepares the test database and runs RSpec with `--order random`, the
+same way CI does. To test Mongoid, start MongoDB on `localhost:27017` and run
+`bin/ci mongoid`; `bin/ci all` runs both suites. Arguments after `--` are passed
+to RSpec:
+
+```sh
+bin/ci active_record -- --fail-fast
+```
+
+The equivalent commands underneath are:
+
+```sh
 (cd spec/rails_app && RAILS_ENV=test bundle exec rails db:prepare)
 bundle exec rspec --order random
 ```
 
-To test Mongoid, start MongoDB on `localhost:27017`, then run:
+and, with MongoDB running:
 
 ```sh
-export ORM=mongoid
-bundle install
-bundle exec rspec --order random
+ORM=mongoid bundle exec rspec --order random
 ```
 
 The Mongoid suite uses the `dummy_rails_app_test` database. The test suite clears
