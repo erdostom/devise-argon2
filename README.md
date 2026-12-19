@@ -13,11 +13,13 @@ bundle add devise-argon2
 
 ## Compatibility
 
-The development bundle defaults to Rails 8.1, Devise 5.0, and Argon2 2.3. As of
-September 25, 2026, the latest stable releases are
-[Ruby 4.0.7](https://www.ruby-lang.org/en/downloads/),
-[Rails 8.1.4](https://rubyonrails.org/category/releases), and
-[Devise 5.0.4](https://rubygems.org/gems/devise).
+The development bundle defaults to Rails 8.1, Devise 5.0, Argon2 2.3, and
+Mongoid 9.1. As of December 19, 2026, the latest stable releases are
+[Ruby 4.0.10](https://www.ruby-lang.org/en/downloads/),
+[Rails 8.1.4.1](https://rubyonrails.org/category/releases),
+[Devise 5.0.4](https://rubygems.org/gems/devise),
+[Argon2 2.3.3](https://rubygems.org/gems/argon2), and
+[Mongoid 9.1.3](https://rubygems.org/gems/mongoid).
 
 CI tests the latest patch releases in each of these series:
 

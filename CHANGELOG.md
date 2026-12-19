@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Changed
+- Refresh the compatibility docs and CI patch floors for the current releases: Ruby 4.0.10, Rails 8.1.4.1, Devise 5.0.4, Argon2 2.3.3, and Mongoid 9.1.3.
+
+## [2.1.0] - 2026-12-19
+
+### Changed
 - Default the development bundle to Rails 8.1, Devise 5.0, and Mongoid 9.1.
 - Add Ruby 4.0 and released Devise 5.0 to CI while retaining older-version compatibility checks.
 - Constrain CI dependencies to distinct minor series and use the latest patch releases.
